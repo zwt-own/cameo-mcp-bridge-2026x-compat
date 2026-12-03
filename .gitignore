@@ -1,0 +1,11 @@
+﻿# build outputs
+*.class
+bin/
+build/
+# python
+__pycache__/
+*.pyc
+.venv/
+# local scratch
+*.log
+.DS_Store

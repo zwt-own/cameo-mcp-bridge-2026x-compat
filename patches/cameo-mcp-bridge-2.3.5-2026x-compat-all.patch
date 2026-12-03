@@ -1,0 +1,719 @@
+diff --git a/plugin/src/com/claude/cameo/bridge/HttpBridgeServer.java b/plugin/src/com/claude/cameo/bridge/HttpBridgeServer.java
+index 8cf1d93..f647181 100644
+--- a/plugin/src/com/claude/cameo/bridge/HttpBridgeServer.java
++++ b/plugin/src/com/claude/cameo/bridge/HttpBridgeServer.java
+@@ -33,6 +33,7 @@ import com.nomagic.magicdraw.core.Project;
+ import com.nomagic.magicdraw.openapi.uml.SessionManager;
+ import com.sun.net.httpserver.HttpServer;
+ import com.sun.net.httpserver.HttpExchange;
++import com.sun.net.httpserver.HttpHandler;
+ import com.google.gson.JsonObject;
+ import javax.swing.SwingUtilities;
+ import java.io.IOException;
+@@ -56,21 +57,21 @@ public class HttpBridgeServer {
+     }
+ 
+     private void registerHandlers() {
+-        server.createContext("/status", this::handleStatus);
+-        server.createContext("/capabilities", this::handleCapabilities);
+-        server.createContext("/api/v1/status", this::handleStatus);
+-        server.createContext("/api/v1/capabilities", this::handleCapabilities);
+-        server.createContext("/api/v1/project", new ProjectHandler());
+-        server.createContext("/api/v1/ui", new UiStateHandler());
+-        server.createContext("/api/v1/inspect/diagrams", new PropertyDumpHandler());
+-        server.createContext("/api/v1/containment-tree", new ContainmentTreeHandler());
+-        server.createContext("/api/v1/containment-tree/children", new ContainmentTreeHandler());
++        server.createContext("/status", safe(this::handleStatus));
++        server.createContext("/capabilities", safe(this::handleCapabilities));
++        server.createContext("/api/v1/status", safe(this::handleStatus));
++        server.createContext("/api/v1/capabilities", safe(this::handleCapabilities));
++        server.createContext("/api/v1/project", safe(new ProjectHandler()));
++        server.createContext("/api/v1/ui", safe(new UiStateHandler()));
++        server.createContext("/api/v1/inspect/diagrams", safe(new PropertyDumpHandler()));
++        server.createContext("/api/v1/containment-tree", safe(new ContainmentTreeHandler()));
++        server.createContext("/api/v1/containment-tree/children", safe(new ContainmentTreeHandler()));
+ 
+         // Route /elements by HTTP method and sub-path
+         ElementQueryHandler queryHandler = new ElementQueryHandler();
+         ElementMutationHandler mutationHandler = new ElementMutationHandler();
+         SpecificationHandler specificationHandler = new SpecificationHandler();
+-        server.createContext("/api/v1/elements/interface-flow-properties", queryHandler);
++        server.createContext("/api/v1/elements/interface-flow-properties", safe(queryHandler));
+         server.createContext("/api/v1/elements", exchange -> {
+             String path = exchange.getRequestURI().getPath();
+             // Route /specification sub-paths to SpecificationHandler (GET and PUT)
+@@ -83,28 +84,28 @@ public class HttpBridgeServer {
+             }
+         });
+ 
+-        server.createContext("/api/v1/relationships", new RelationshipHandler());
+-        server.createContext("/api/v1/diagrams", new DiagramHandler());
+-        server.createContext("/api/v1/relation-maps", new RelationMapHandler());
+-        server.createContext("/api/v1/snapshots", new SnapshotHandler());
+-        server.createContext("/api/v1/probes", new ScriptProbeHandler());
+-        server.createContext("/api/v1/validation", new ValidationHandler());
+-        server.createContext("/api/v1/matrices", new MatrixHandler());
+-        server.createContext("/api/v1/generic-tables", new GenericTableHandler());
++        server.createContext("/api/v1/relationships", safe(new RelationshipHandler()));
++        server.createContext("/api/v1/diagrams", safe(new DiagramHandler()));
++        server.createContext("/api/v1/relation-maps", safe(new RelationMapHandler()));
++        server.createContext("/api/v1/snapshots", safe(new SnapshotHandler()));
++        server.createContext("/api/v1/probes", safe(new ScriptProbeHandler()));
++        server.createContext("/api/v1/validation", safe(new ValidationHandler()));
++        server.createContext("/api/v1/matrices", safe(new MatrixHandler()));
++        server.createContext("/api/v1/generic-tables", safe(new GenericTableHandler()));
+         AdvancedCapabilityHandler advancedCapabilityHandler = new AdvancedCapabilityHandler();
+-        server.createContext("/api/v1/reports", new ReportWizardHandler());
+-        server.createContext("/api/v1/import-export", new ImportExportHandler());
+-        server.createContext("/api/v1/criteria", new CriteriaHandler());
+-        server.createContext("/api/v1/profiles", new ProfileHandler());
+-        server.createContext("/api/v1/typed-diagrams", new TypedDiagramHandler());
+-        server.createContext("/api/v1/requirements", advancedCapabilityHandler);
+-        server.createContext("/api/v1/simulation", new SimulationHandler());
+-        server.createContext("/api/v1/teamwork", new TeamworkHandler());
+-        server.createContext("/api/v1/datahub", new DataHubHandler());
+-        server.createContext("/api/v1/variants", new VariantHandler());
+-        server.createContext("/api/v1/extensions", new ExtensionProbeHandler());
+-        server.createContext("/api/v1/macros", new MacroHandler());
+-        server.createContext("/api/v1/session/reset", this::handleSessionReset);
++        server.createContext("/api/v1/reports", safe(new ReportWizardHandler()));
++        server.createContext("/api/v1/import-export", safe(new ImportExportHandler()));
++        server.createContext("/api/v1/criteria", safe(new CriteriaHandler()));
++        server.createContext("/api/v1/profiles", safe(new ProfileHandler()));
++        server.createContext("/api/v1/typed-diagrams", safe(new TypedDiagramHandler()));
++        server.createContext("/api/v1/requirements", safe(advancedCapabilityHandler));
++        server.createContext("/api/v1/simulation", safe(new SimulationHandler()));
++        server.createContext("/api/v1/teamwork", safe(new TeamworkHandler()));
++        server.createContext("/api/v1/datahub", safe(new DataHubHandler()));
++        server.createContext("/api/v1/variants", safe(new VariantHandler()));
++        server.createContext("/api/v1/extensions", safe(new ExtensionProbeHandler()));
++        server.createContext("/api/v1/macros", safe(new MacroHandler()));
++        server.createContext("/api/v1/session/reset", safe(this::handleSessionReset));
+     }
+ 
+     public void start() {
+@@ -115,6 +116,31 @@ public class HttpBridgeServer {
+         server.stop(2);
+     }
+ 
++    /**
++     * Wrap a handler so that any Throwable (including NoSuchMethodError raised by a
++     * CATIA API that changed between releases) produces an immediate JSON error
++     * instead of leaving the HTTP exchange open until the client times out.
++     */
++    private static HttpHandler safe(HttpHandler delegate) {
++        return exchange -> {
++            try {
++                delegate.handle(exchange);
++            } catch (Throwable t) {
++                LOG.log(Level.SEVERE, "Unhandled bridge error on " + exchange.getRequestURI(), t);
++                try {
++                    sendError(exchange, 500, "INTERNAL_ERROR",
++                            t.getClass().getSimpleName() + ": " + t.getMessage());
++                } catch (Throwable ignored) {
++                    try {
++                        exchange.close();
++                    } catch (Throwable closeIgnored) {
++                        // nothing else we can do
++                    }
++                }
++            }
++        };
++    }
++
+     private void handleStatus(HttpExchange exchange) throws IOException {
+         if (!allowGetOrOptions(exchange, "GET")) {
+             return;
+diff --git a/plugin/src/com/claude/cameo/bridge/handlers/DiagramHandler.java b/plugin/src/com/claude/cameo/bridge/handlers/DiagramHandler.java
+index 73987de..682ebda 100644
+--- a/plugin/src/com/claude/cameo/bridge/handlers/DiagramHandler.java
++++ b/plugin/src/com/claude/cameo/bridge/handlers/DiagramHandler.java
+@@ -5,6 +5,7 @@ import com.claude.cameo.bridge.util.CompartmentAliasResolver;
+ import com.claude.cameo.bridge.util.EdtDispatcher;
+ import com.claude.cameo.bridge.util.ElementSerializer;
+ import com.claude.cameo.bridge.util.JsonHelper;
++import com.claude.cameo.bridge.util.RuntimeCompat;
+ import com.nomagic.magicdraw.core.Project;
+ import com.nomagic.magicdraw.export.image.ImageExporter;
+ import com.nomagic.magicdraw.openapi.uml.ModelElementsManager;
+@@ -791,12 +792,17 @@ public class DiagramHandler implements HttpHandler {
+             DiagramPresentationElement dpe = findDiagramById(project, diagramId);
+             dpe.ensureLoaded();
+ 
+-            boolean success = dpe.layout(true);
++            Boolean layoutResult = RuntimeCompat.layout(dpe, true);
++            boolean success = layoutResult != null && layoutResult;
+ 
+             JsonObject response = new JsonObject();
+             response.addProperty("diagramId", diagramId);
+             response.addProperty("name", dpe.getName() != null ? dpe.getName() : "");
+             response.addProperty("layoutApplied", success);
++            if (layoutResult == null) {
++                response.addProperty("unsupported", true);
++                response.addProperty("reason", RuntimeCompat.LAYOUT_UNSUPPORTED_REASON);
++            }
+             return response;
+         });
+ 
+@@ -836,7 +842,11 @@ public class DiagramHandler implements HttpHandler {
+                 throw new IllegalArgumentException("Presentation element not found: " + peId);
+             }
+ 
+-            PropertyManager pm = target.getPropertyManager();
++            PropertyManager pm = RuntimeCompat.propertyManager(target);
++            if (pm == null) {
++                return RuntimeCompat.unsupported("shapeProperties",
++                        RuntimeCompat.PROPERTY_MANAGER_UNSUPPORTED_REASON);
++            }
+             JsonArray propertiesArray = new JsonArray();
+             JsonObject propertiesObject = new JsonObject();
+             JsonObject compartments = new JsonObject();
+@@ -1244,7 +1254,12 @@ public class DiagramHandler implements HttpHandler {
+             }
+ 
+             // MUST clone the PropertyManager -- Cameo rejects reuse of the old one
+-            PropertyManager pm = target.getPropertyManager().clone();
++            PropertyManager pm = RuntimeCompat.propertyManager(target);
++            if (pm == null) {
++                return RuntimeCompat.unsupported("shapeProperties",
++                        RuntimeCompat.PROPERTY_MANAGER_UNSUPPORTED_REASON);
++            }
++            pm = pm.clone();
+             @SuppressWarnings("unchecked")
+             List<Property> properties = pm.getProperties();
+             JsonArray updated = new JsonArray();
+@@ -1328,7 +1343,12 @@ public class DiagramHandler implements HttpHandler {
+                 throw new IllegalArgumentException("Presentation element not found: " + peId);
+             }
+ 
+-            PropertyManager pm = target.getPropertyManager().clone();
++            PropertyManager pm = RuntimeCompat.propertyManager(target);
++            if (pm == null) {
++                return RuntimeCompat.unsupported("shapeProperties",
++                        RuntimeCompat.PROPERTY_MANAGER_UNSUPPORTED_REASON);
++            }
++            pm = pm.clone();
+             @SuppressWarnings("unchecked")
+             List<Property> properties = pm.getProperties();
+             Map<String, Property> propertyByName = new LinkedHashMap<>();
+@@ -2204,7 +2224,12 @@ public class DiagramHandler implements HttpHandler {
+             Map<String, PropertySelection> selections,
+             boolean resetLabels,
+             boolean applyChanges) {
+-        PropertyManager pm = target.getPropertyManager().clone();
++        PropertyManager pm = RuntimeCompat.propertyManager(target);
++        if (pm == null) {
++            return RuntimeCompat.unsupported("presentationProperties",
++                    RuntimeCompat.PROPERTY_MANAGER_UNSUPPORTED_REASON);
++        }
++        pm = pm.clone();
+         @SuppressWarnings("unchecked")
+         List<Property> properties = pm.getProperties();
+         JsonArray updated = new JsonArray();
+@@ -2491,7 +2516,10 @@ public class DiagramHandler implements HttpHandler {
+ 
+     private boolean targetHasAllocationProperties(PresentationElement pe) {
+         try {
+-            PropertyManager pm = pe.getPropertyManager();
++            PropertyManager pm = RuntimeCompat.propertyManager(pe);
++            if (pm == null) {
++                return false;
++            }
+             @SuppressWarnings("unchecked")
+             List<Property> properties = pm.getProperties();
+             for (Property property : properties) {
+@@ -2505,7 +2533,7 @@ public class DiagramHandler implements HttpHandler {
+                     return true;
+                 }
+             }
+-        } catch (Exception e) {
++        } catch (Throwable e) {
+             LOG.log(Level.FINE, "Could not inspect allocation-related shape properties", e);
+         }
+         return false;
+@@ -2515,7 +2543,10 @@ public class DiagramHandler implements HttpHandler {
+             PresentationElement target,
+             Map<String, PropertySelection> selections) {
+         try {
+-            PropertyManager pm = target.getPropertyManager();
++            PropertyManager pm = RuntimeCompat.propertyManager(target);
++            if (pm == null) {
++                return false;
++            }
+             @SuppressWarnings("unchecked")
+             List<Property> properties = pm.getProperties();
+             for (Property property : properties) {
+@@ -2525,7 +2556,7 @@ public class DiagramHandler implements HttpHandler {
+                     }
+                 }
+             }
+-        } catch (Exception e) {
++        } catch (Throwable e) {
+             LOG.log(Level.FINE, "Could not inspect presentation properties", e);
+         }
+         return false;
+diff --git a/plugin/src/com/claude/cameo/bridge/handlers/PropertyDumpHandler.java b/plugin/src/com/claude/cameo/bridge/handlers/PropertyDumpHandler.java
+index 101892b..40e458c 100644
+--- a/plugin/src/com/claude/cameo/bridge/handlers/PropertyDumpHandler.java
++++ b/plugin/src/com/claude/cameo/bridge/handlers/PropertyDumpHandler.java
+@@ -5,6 +5,7 @@ import com.claude.cameo.bridge.util.EdtDispatcher;
+ import com.claude.cameo.bridge.util.JsonHelper;
+ import com.claude.cameo.bridge.util.PresentationSerializer;
+ import com.claude.cameo.bridge.util.PropertySerializer;
++import com.claude.cameo.bridge.util.RuntimeCompat;
+ import com.google.gson.JsonArray;
+ import com.google.gson.JsonObject;
+ import com.nomagic.magicdraw.core.Project;
+@@ -84,10 +85,10 @@ public class PropertyDumpHandler implements HttpHandler {
+             Diagram diagram = dpe.getDiagram();
+             response.add("diagramProperties", PropertySerializer.serializeValue(diagram, includeRaw, true));
+             try {
+-                PropertyManager manager = dpe.getPropertyManager();
++                PropertyManager manager = RuntimeCompat.propertyManager(dpe);
+                 response.add("diagramPresentationProperties",
+                         PropertySerializer.serializeManager(manager, includeRaw, summaryOnly));
+-            } catch (Exception e) {
++            } catch (Throwable e) {
+                 warnings.add("Could not read diagram presentation property manager: " + e.getMessage());
+             }
+ 
+diff --git a/plugin/src/com/claude/cameo/bridge/handlers/RelationMapHandler.java b/plugin/src/com/claude/cameo/bridge/handlers/RelationMapHandler.java
+index 06e84b1..6a15ea6 100644
+--- a/plugin/src/com/claude/cameo/bridge/handlers/RelationMapHandler.java
++++ b/plugin/src/com/claude/cameo/bridge/handlers/RelationMapHandler.java
+@@ -1,6 +1,7 @@
+ package com.claude.cameo.bridge.handlers;
+ 
+ import com.claude.cameo.bridge.HttpBridgeServer;
++import com.claude.cameo.bridge.util.RuntimeCompat;
+ import com.claude.cameo.bridge.util.EdtDispatcher;
+ import com.claude.cameo.bridge.util.ElementSerializer;
+ import com.claude.cameo.bridge.util.JsonHelper;
+@@ -415,7 +416,7 @@ public class RelationMapHandler implements HttpHandler {
+                     }
+                     if (layout != null && applied) {
+                         new GraphSettings(diagram).setLayout(layout);
+-                        dpe.layout(true);
++                        RuntimeCompat.layout(dpe, true);
+                     }
+                     dpe.ensureLoaded();
+                     int after = PresentationSerializer.flatten(dpe, null).size();
+@@ -482,7 +483,7 @@ public class RelationMapHandler implements HttpHandler {
+             if (layout != null) {
+                 try {
+                     new GraphSettings(diagram).setLayout(layout);
+-                    dpe.layout(true);
++                    RuntimeCompat.layout(dpe, true);
+                 } catch (Exception e) {
+                     warnings.add("Relation Map layout failed: " + describeException(e));
+                 }
+@@ -1074,9 +1075,20 @@ public class RelationMapHandler implements HttpHandler {
+     private JsonObject relationMapDisplaySummary(DiagramPresentationElement dpe) {
+         JsonObject summary = new JsonObject();
+         try {
+-            summary.addProperty("diagramWindowOpen", dpe.isDiagramWindowOpen());
+-            summary.addProperty("diagramWindowActive", dpe.isDiagramWindowActive());
+-            if (!dpe.isDiagramWindowOpen()) {
++            Boolean windowOpen = RuntimeCompat.isDiagramWindowOpen(dpe);
++            Boolean windowActive = RuntimeCompat.isDiagramWindowActive(dpe);
++            if (windowOpen == null) {
++                summary.add("diagramWindowOpen", com.google.gson.JsonNull.INSTANCE);
++                summary.addProperty("diagramWindowStateAvailable", false);
++            } else {
++                summary.addProperty("diagramWindowOpen", windowOpen);
++            }
++            if (windowActive == null) {
++                summary.add("diagramWindowActive", com.google.gson.JsonNull.INSTANCE);
++            } else {
++                summary.addProperty("diagramWindowActive", windowActive);
++            }
++            if (Boolean.FALSE.equals(windowOpen)) {
+                 summary.addProperty("available", false);
+                 summary.addProperty("reason", "Relation Map diagram window is not open");
+                 return summary;
+@@ -1123,7 +1135,8 @@ public class RelationMapHandler implements HttpHandler {
+             return false;
+         }
+         try {
+-            if (!dpe.isDiagramWindowOpen()) {
++            Boolean windowOpenForAction = RuntimeCompat.isDiagramWindowOpen(dpe);
++            if (Boolean.FALSE.equals(windowOpenForAction)) {
+                 dpe.open();
+             }
+             Object display = getRelationMapDisplay(dpe);
+diff --git a/plugin/src/com/claude/cameo/bridge/handlers/SnapshotHandler.java b/plugin/src/com/claude/cameo/bridge/handlers/SnapshotHandler.java
+index cb09623..e1bb076 100644
+--- a/plugin/src/com/claude/cameo/bridge/handlers/SnapshotHandler.java
++++ b/plugin/src/com/claude/cameo/bridge/handlers/SnapshotHandler.java
+@@ -7,6 +7,7 @@ import com.claude.cameo.bridge.util.JsonDiff;
+ import com.claude.cameo.bridge.util.JsonHelper;
+ import com.claude.cameo.bridge.util.PresentationSerializer;
+ import com.claude.cameo.bridge.util.PropertySerializer;
++import com.claude.cameo.bridge.util.RuntimeCompat;
+ import com.claude.cameo.bridge.util.SnapshotStore;
+ import com.google.gson.JsonArray;
+ import com.google.gson.JsonObject;
+@@ -179,8 +180,8 @@ public class SnapshotHandler implements HttpHandler {
+             if (includeProperties) {
+                 try {
+                     json.add("diagramPresentationProperties",
+-                            PropertySerializer.serializeManager(dpe.getPropertyManager(), includeRaw, true));
+-                } catch (Exception e) {
++                            PropertySerializer.serializeManager(RuntimeCompat.propertyManager(dpe), includeRaw, true));
++                } catch (Throwable e) {
+                     JsonArray warnings = new JsonArray();
+                     warnings.add("Could not read diagram property manager: " + e.getMessage());
+                     json.add("warnings", warnings);
+diff --git a/plugin/src/com/claude/cameo/bridge/util/EdtDispatcher.java b/plugin/src/com/claude/cameo/bridge/util/EdtDispatcher.java
+index a311960..2a7317d 100644
+--- a/plugin/src/com/claude/cameo/bridge/util/EdtDispatcher.java
++++ b/plugin/src/com/claude/cameo/bridge/util/EdtDispatcher.java
+@@ -69,7 +69,7 @@ public class EdtDispatcher {
+         SwingUtilities.invokeLater(() -> {
+             try {
+                 future.complete(action.execute(project));
+-            } catch (Exception e) {
++            } catch (Throwable e) {
+                 LOG.log(Level.SEVERE, "EDT read failed: " + operationName, e);
+                 future.completeExceptionally(e);
+             }
+@@ -139,7 +139,7 @@ public class EdtDispatcher {
+                 sm.closeSession(project);
+                 sessionCreated = false;
+                 future.complete(result);
+-            } catch (Exception e) {
++            } catch (Throwable e) {
+                 if (sessionCreated) {
+                     try {
+                         sm.cancelSession(project);
+diff --git a/plugin/src/com/claude/cameo/bridge/util/PresentationSerializer.java b/plugin/src/com/claude/cameo/bridge/util/PresentationSerializer.java
+index f14f730..d4b9a32 100644
+--- a/plugin/src/com/claude/cameo/bridge/util/PresentationSerializer.java
++++ b/plugin/src/com/claude/cameo/bridge/util/PresentationSerializer.java
+@@ -89,9 +89,12 @@ public final class PresentationSerializer {
+             boolean summaryOnly) {
+         JsonObject json = presentationSummary(pe, parentPresentationId);
+         try {
+-            PropertyManager manager = pe.getPropertyManager();
++            PropertyManager manager = RuntimeCompat.propertyManager(pe);
++            if (manager == null) {
++                throw new UnsupportedOperationException(RuntimeCompat.PROPERTY_MANAGER_UNSUPPORTED_REASON);
++            }
+             json.add("propertyManager", PropertySerializer.serializeManager(manager, includeRaw, summaryOnly));
+-        } catch (Exception e) {
++        } catch (Throwable e) {
+             JsonArray warnings = new JsonArray();
+             warnings.add("Could not read presentation property manager: " + e.getMessage());
+             json.add("warnings", warnings);
+diff --git a/mod1/plugin/src/com/claude/cameo/bridge/util/RuntimeCompat.java b/plugin/src/com/claude/cameo/bridge/util/RuntimeCompat.java
+new file mode 100644
+index 0000000..37354e1
+--- /dev/null
++++ b/plugin/src/com/claude/cameo/bridge/util/RuntimeCompat.java
+@@ -0,0 +1,202 @@
++package com.claude.cameo.bridge.util;
++
++import com.google.gson.JsonObject;
++import com.nomagic.magicdraw.properties.PropertyManager;
++import com.nomagic.magicdraw.uml.symbols.DiagramPresentationElement;
++
++import java.lang.reflect.Method;
++import java.util.concurrent.ConcurrentHashMap;
++
++/**
++ * Reflection-based compatibility shims for CATIA Magic API surface that is not
++ * identical across releases.
++ *
++ * <p>Verified difference (2024x vs 2026x): the public API jar ({@code md_api.jar})
++ * still declares {@code DiagramPresentationElement.layout(boolean)},
++ * {@code isDiagramWindowOpen()}, {@code isDiagramWindowActive()} and
++ * {@code PresentationElement.getPropertyManager()}, but the implementation jars that
++ * Cameo actually loads at runtime ({@code core-*.jar},
++ * {@code com.dassault_systemes.modeler.foundation.diagram-*.jar}) no longer expose
++ * them. Calling those methods directly therefore throws {@link NoSuchMethodError},
++ * which is an {@link Error} and escapes ordinary {@code catch (Exception)} blocks.
++ *
++ * <p>Every lookup here is cached per class and never throws: callers receive
++ * {@code null} and can degrade to a structured "unsupported" payload instead of
++ * hanging the HTTP request.
++ */
++public final class RuntimeCompat {
++
++    public static final String LAYOUT_UNSUPPORTED_REASON =
++            "DiagramPresentationElement.layout(boolean) is not exposed by the running CATIA version";
++
++    public static final String PROPERTY_MANAGER_UNSUPPORTED_REASON =
++            "getPropertyManager() is not exposed on this presentation element by the running CATIA version";
++
++    public static final String WINDOW_STATE_UNSUPPORTED_REASON =
++            "DiagramPresentationElement.isDiagramWindowOpen()/isDiagramWindowActive() "
++                    + "are not exposed by the running CATIA version";
++
++    private static final Object MISSING = new Object();
++    private static final ConcurrentHashMap<String, Object> CACHE = new ConcurrentHashMap<>();
++    private static final String LAYOUTING_KEY = "static:Layouting#layout";
++
++    private RuntimeCompat() {
++    }
++
++    private static Method find(Class<?> owner, String name, Class<?>... params) {
++        if (owner == null) {
++            return null;
++        }
++        StringBuilder key = new StringBuilder(owner.getName())
++                .append('#').append(name).append('/').append(params.length);
++        for (Class<?> param : params) {
++            key.append(':').append(param.getName());
++        }
++        String cacheKey = key.toString();
++        Object cached = CACHE.get(cacheKey);
++        if (cached == null) {
++            Method method = null;
++            try {
++                method = owner.getMethod(name, params);
++            } catch (Throwable ignored) {
++                method = null;
++            }
++            cached = (method == null) ? MISSING : method;
++            Object previous = CACHE.putIfAbsent(cacheKey, cached);
++            if (previous != null) {
++                cached = previous;
++            }
++        }
++        return cached == MISSING ? null : (Method) cached;
++    }
++
++    /** @return true when the running CATIA exposes any supported auto-layout entry point. */
++    public static boolean supportsLayout(DiagramPresentationElement diagram) {
++        if (diagram == null) {
++            return false;
++        }
++        return find(diagram.getClass(), "layout", boolean.class) != null
++                || staticLayoutingMethod() != null;
++    }
++
++    /**
++     * Apply Cameo's built-in auto-layout.
++     *
++     * <p>Tries, in order:
++     * <ol>
++     *   <li>the historical {@code DiagramPresentationElement.layout(boolean)} (2024x);</li>
++     *   <li>the 2026x entry point {@code com.nomagic.magicdraw.uml.symbols.layout.Layouting
++     *       .layout(AbstractDiagramPresentationElement)} (verified: public static boolean).</li>
++     * </ol>
++     *
++     * @return {@code null} when neither entry point is available, otherwise the
++     *         boolean the API returned
++     */
++    public static Boolean layout(DiagramPresentationElement diagram, boolean full) {
++        if (diagram == null) {
++            return null;
++        }
++        Method legacy = find(diagram.getClass(), "layout", boolean.class);
++        if (legacy != null) {
++            try {
++                Object result = legacy.invoke(diagram, full);
++                return (result instanceof Boolean) ? (Boolean) result : Boolean.TRUE;
++            } catch (Throwable ignored) {
++                // fall through to the modern entry point
++            }
++        }
++        Method modern = staticLayoutingMethod();
++        if (modern != null) {
++            try {
++                Object result = modern.invoke(null, diagram);
++                return (result instanceof Boolean) ? (Boolean) result : Boolean.TRUE;
++            } catch (Throwable ignored) {
++                return null;
++            }
++        }
++        return null;
++    }
++
++    /** Lazily resolved 2026x {@code Layouting.layout(AbstractDiagramPresentationElement)}. */
++    private static Method staticLayoutingMethod() {
++        Object cached = CACHE.get(LAYOUTING_KEY);
++        if (cached == null) {
++            Method resolved = null;
++            try {
++                Class<?> layouting = Class.forName(
++                        "com.nomagic.magicdraw.uml.symbols.layout.Layouting");
++                Class<?> abstractDiagram = Class.forName(
++                        "com.nomagic.magicdraw.uml.symbols.AbstractDiagramPresentationElement");
++                resolved = layouting.getMethod("layout", abstractDiagram);
++            } catch (Throwable ignored) {
++                resolved = null;
++            }
++            cached = (resolved == null) ? MISSING : resolved;
++            Object previous = CACHE.putIfAbsent(LAYOUTING_KEY, cached);
++            if (previous != null) {
++                cached = previous;
++            }
++        }
++        return cached == MISSING ? null : (Method) cached;
++    }
++
++    /** @return {@code null} when the running CATIA version does not expose the API. */
++    public static Boolean isDiagramWindowOpen(DiagramPresentationElement diagram) {
++        return invokeBoolean(diagram, "isDiagramWindowOpen");
++    }
++
++    /** @return {@code null} when the running CATIA version does not expose the API. */
++    public static Boolean isDiagramWindowActive(DiagramPresentationElement diagram) {
++        return invokeBoolean(diagram, "isDiagramWindowActive");
++    }
++
++    private static Boolean invokeBoolean(Object target, String methodName) {
++        if (target == null) {
++            return null;
++        }
++        Method method = find(target.getClass(), methodName);
++        if (method == null) {
++            return null;
++        }
++        try {
++            Object result = method.invoke(target);
++            return (result instanceof Boolean) ? (Boolean) result : null;
++        } catch (Throwable ignored) {
++            return null;
++        }
++    }
++
++    /**
++     * Reflective {@code getPropertyManager()} lookup.
++     *
++     * <p>Works for diagrams (the method survives on
++     * {@code DiagramPresentationElement}) and returns {@code null} for shapes on
++     * releases where {@code PresentationElement.getPropertyManager()} was removed.
++     */
++    public static PropertyManager propertyManager(Object presentationOrDiagram) {
++        if (presentationOrDiagram == null) {
++            return null;
++        }
++        Method method = find(presentationOrDiagram.getClass(), "getPropertyManager");
++        if (method == null) {
++            return null;
++        }
++        try {
++            Object result = method.invoke(presentationOrDiagram);
++            return (result instanceof PropertyManager) ? (PropertyManager) result : null;
++        } catch (Throwable ignored) {
++            return null;
++        }
++    }
++
++    /** Structured refusal payload for endpoints that cannot run on this release. */
++    public static JsonObject unsupported(String feature, String reason) {
++        JsonObject payload = new JsonObject();
++        payload.addProperty("unsupported", true);
++        payload.addProperty("error", true);
++        payload.addProperty("code", "UNSUPPORTED_ON_THIS_CATIA_VERSION");
++        payload.addProperty("feature", feature);
++        payload.addProperty("reason", reason);
++        return payload;
++    }
++}
+diff --git a/plugin/src/com/claude/cameo/bridge/handlers/SpecificationHandler.java b/plugin/src/com/claude/cameo/bridge/handlers/SpecificationHandler.java
+index 42fe065..1edb523 100644
+--- a/plugin/src/com/claude/cameo/bridge/handlers/SpecificationHandler.java
++++ b/plugin/src/com/claude/cameo/bridge/handlers/SpecificationHandler.java
+@@ -20,6 +20,7 @@ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.Parameter;
+ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.ParameterDirectionKind;
+ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.ParameterDirectionKindEnum;
+ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.Property;
++import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.TaggedValue;
+ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.Type;
+ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.TypedElement;
+ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.ValueSpecification;
+@@ -462,6 +463,46 @@ public class SpecificationHandler implements HttpHandler {
+     }
+ 
+     @SuppressWarnings("rawtypes")
++    /**
++     * 2026x compatibility: Stereotype.getAttribute() lists only the base extension
++     * property there, so read the element's own TaggedValue list and key it by the
++     * tag-definition name instead.
++     */
++    private Map<String, Object> readElementTaggedValues(Element element) {
++        Map<String, Object> tags = new LinkedHashMap<>();
++        try {
++            List<?> taggedValues = element.getTaggedValue();
++            if (taggedValues == null) {
++                return tags;
++            }
++            for (Object item : taggedValues) {
++                if (!(item instanceof TaggedValue)) {
++                    continue;
++                }
++                TaggedValue taggedValue = (TaggedValue) item;
++                Property definition = taggedValue.getTagDefinition();
++                if (definition == null) {
++                    continue;
++                }
++                String name = definition.getName();
++                if (name == null || name.isEmpty()) {
++                    continue;
++                }
++                Object value = taggedValue.getValue();
++                if (value instanceof java.util.List) {
++                    java.util.List<?> values = (java.util.List<?>) value;
++                    if (values.size() == 1) {
++                        value = values.get(0);
++                    }
++                }
++                tags.put(name, value);
++            }
++        } catch (Throwable ignored) {
++            // older releases expose tags only through the stereotype attributes
++        }
++        return tags;
++    }
++
+     private JsonArray readAppliedStereotypes(Element element) {
+         JsonArray result = new JsonArray();
+         try {
+@@ -470,6 +511,7 @@ public class SpecificationHandler implements HttpHandler {
+                 return result;
+             }
+ 
++            Map<String, Object> elementTags = readElementTaggedValues(element);
+             for (Stereotype stereo : stereotypes) {
+                 JsonObject stereoObj = new JsonObject();
+                 stereoObj.addProperty("stereotype", stereo.getName());
+@@ -527,6 +569,16 @@ public class SpecificationHandler implements HttpHandler {
+                     }
+                 }
+ 
++                for (Map.Entry<String, Object> entry : elementTags.entrySet()) {
++                    if (taggedValues.has(entry.getKey())) {
++                        continue;
++                    }
++                    JsonElement serialized = serializeTaggedValue(entry.getValue());
++                    if (serialized != null) {
++                        taggedValues.add(entry.getKey(), serialized);
++                    }
++                }
++
+                 if (taggedValues.size() > 0) {
+                     stereoObj.add("taggedValues", taggedValues);
+                 }
+diff --git a/mcp-server/cameo_mcp/verification.py b/mcp-server/cameo_mcp/verification.py
+index 667b4bb..0cc44f0 100644
+--- a/mcp-server/cameo_mcp/verification.py
++++ b/mcp-server/cameo_mcp/verification.py
+@@ -135,6 +135,7 @@ def _iter_nested_tagged_values(payload: Mapping[str, Any]) -> dict[str, Any]:
+     if isinstance(direct_tags, Mapping):
+         for key, value in direct_tags.items():
+             tagged[str(key)] = value
++            tagged.setdefault(str(key).casefold(), value)
+ 
+     for stereo in payload.get("appliedStereotypes") or ():
+         if not isinstance(stereo, Mapping):
+@@ -144,6 +145,7 @@ def _iter_nested_tagged_values(payload: Mapping[str, Any]) -> dict[str, Any]:
+             continue
+         for key, value in stereo_tags.items():
+             tagged[str(key)] = value
++            tagged.setdefault(str(key).casefold(), value)
+     return tagged
+ 
+ 

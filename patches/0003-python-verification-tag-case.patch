@@ -1,0 +1,20 @@
+diff --git a/mcp-server/cameo_mcp/verification.py b/mcp-server/cameo_mcp/verification.py
+index 667b4bb..0cc44f0 100644
+--- a/mcp-server/cameo_mcp/verification.py
++++ b/mcp-server/cameo_mcp/verification.py
+@@ -135,6 +135,7 @@ def _iter_nested_tagged_values(payload: Mapping[str, Any]) -> dict[str, Any]:
+     if isinstance(direct_tags, Mapping):
+         for key, value in direct_tags.items():
+             tagged[str(key)] = value
++            tagged.setdefault(str(key).casefold(), value)
+ 
+     for stereo in payload.get("appliedStereotypes") or ():
+         if not isinstance(stereo, Mapping):
+@@ -144,6 +145,7 @@ def _iter_nested_tagged_values(payload: Mapping[str, Any]) -> dict[str, Any]:
+             continue
+         for key, value in stereo_tags.items():
+             tagged[str(key)] = value
++            tagged.setdefault(str(key).casefold(), value)
+     return tagged
+ 
+ 

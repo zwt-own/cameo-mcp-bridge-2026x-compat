@@ -1,0 +1,84 @@
+diff --git a/plugin/src/com/claude/cameo/bridge/handlers/SpecificationHandler.java b/plugin/src/com/claude/cameo/bridge/handlers/SpecificationHandler.java
+index 42fe065..1edb523 100644
+--- a/plugin/src/com/claude/cameo/bridge/handlers/SpecificationHandler.java
++++ b/plugin/src/com/claude/cameo/bridge/handlers/SpecificationHandler.java
+@@ -20,6 +20,7 @@ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.Parameter;
+ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.ParameterDirectionKind;
+ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.ParameterDirectionKindEnum;
+ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.Property;
++import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.TaggedValue;
+ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.Type;
+ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.TypedElement;
+ import com.nomagic.uml2.ext.magicdraw.classes.mdkernel.ValueSpecification;
+@@ -462,6 +463,46 @@ public class SpecificationHandler implements HttpHandler {
+     }
+ 
+     @SuppressWarnings("rawtypes")
++    /**
++     * 2026x compatibility: Stereotype.getAttribute() lists only the base extension
++     * property there, so read the element's own TaggedValue list and key it by the
++     * tag-definition name instead.
++     */
++    private Map<String, Object> readElementTaggedValues(Element element) {
++        Map<String, Object> tags = new LinkedHashMap<>();
++        try {
++            List<?> taggedValues = element.getTaggedValue();
++            if (taggedValues == null) {
++                return tags;
++            }
++            for (Object item : taggedValues) {
++                if (!(item instanceof TaggedValue)) {
++                    continue;
++                }
++                TaggedValue taggedValue = (TaggedValue) item;
++                Property definition = taggedValue.getTagDefinition();
++                if (definition == null) {
++                    continue;
++                }
++                String name = definition.getName();
++                if (name == null || name.isEmpty()) {
++                    continue;
++                }
++                Object value = taggedValue.getValue();
++                if (value instanceof java.util.List) {
++                    java.util.List<?> values = (java.util.List<?>) value;
++                    if (values.size() == 1) {
++                        value = values.get(0);
++                    }
++                }
++                tags.put(name, value);
++            }
++        } catch (Throwable ignored) {
++            // older releases expose tags only through the stereotype attributes
++        }
++        return tags;
++    }
++
+     private JsonArray readAppliedStereotypes(Element element) {
+         JsonArray result = new JsonArray();
+         try {
+@@ -470,6 +511,7 @@ public class SpecificationHandler implements HttpHandler {
+                 return result;
+             }
+ 
++            Map<String, Object> elementTags = readElementTaggedValues(element);
+             for (Stereotype stereo : stereotypes) {
+                 JsonObject stereoObj = new JsonObject();
+                 stereoObj.addProperty("stereotype", stereo.getName());
+@@ -527,6 +569,16 @@ public class SpecificationHandler implements HttpHandler {
+                     }
+                 }
+ 
++                for (Map.Entry<String, Object> entry : elementTags.entrySet()) {
++                    if (taggedValues.has(entry.getKey())) {
++                        continue;
++                    }
++                    JsonElement serialized = serializeTaggedValue(entry.getValue());
++                    if (serialized != null) {
++                        taggedValues.add(entry.getKey(), serialized);
++                    }
++                }
++
+                 if (taggedValues.size() > 0) {
+                     stereoObj.add("taggedValues", taggedValues);
+                 }
